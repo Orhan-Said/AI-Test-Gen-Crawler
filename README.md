@@ -63,7 +63,8 @@ is skipped and the report marks it as skipped.
 
 ## Quick start with no keys
 
-Needs Python 3.10 or later (3.12 tested) and Node 18 or later (24 tested).
+Needs Python 3.12 or later (some locked packages, such as numpy and scipy
+pulled in by crawl4ai, need 3.12) and Node 20.9 or later (24 tested).
 
 ```bash
 python3.12 -m venv .venv
@@ -134,9 +135,16 @@ optional.
 | `--output-dir DIR` | `OUTPUT_DIR` | `outputs` | Where run folders go. |
 | `--storage KIND` | `STORAGE` | sqlite | `sqlite` (file at `SQLITE_PATH`, default `data/crawler.db`), `supabase` or `none`. |
 
-crawl4ai 0.5.0.post4 labels every link on a `host:port` site as external.
-The crawler therefore reads links from the rendered HTML itself, so local
-sites such as `http://127.0.0.1:8765/` crawl fully.
+The crawler reads links from the rendered HTML itself rather than from
+crawl4ai's internal and external lists (crawl4ai 0.5 put every link on a
+`host:port` site in the external list), so local sites such as
+`http://127.0.0.1:8765/` crawl fully.
+
+crawl4ai 0.9 marks a short page (under 50 KB with little visible text) as
+"blocked by anti-bot protection" and fails it. The crawler does not try to
+get past bot protection, so when such a page answered with a 2xx status and
+has HTML, it is kept and a warning is logged. Pages that answer 403, 429 or
+503 still fail and are listed as skipped.
 
 ### API
 
@@ -184,7 +192,7 @@ its verdict and reasons. `NEXT_PUBLIC_API_URL` is read at build time.
 ## Tests and lint
 
 ```bash
-.venv/bin/python -m pytest              # 76 tests
+.venv/bin/python -m pytest              # 81 tests
 .venv/bin/python -m pytest -m "not e2e" # skip the 2 browser tests
 .venv/bin/python -m flake8 --config .flake8 *.py utils/*.py tests/*.py devtools/*.py
 .venv/bin/python -m pylint --rcfile=.pylintrc *.py utils/*.py tests/*.py devtools/*.py
@@ -197,6 +205,27 @@ the demo site with a real headless browser (one with the fake model, one with
 no key). The end-to-end tests skip themselves if Chromium or `tscheck/` is
 not installed.
 
+## Dependencies
+
+`requirements.in` and `requirements-dev.in` list only what the code and the
+tools import, with lower bounds. `requirements.txt` and
+`requirements-dev.txt` are full pinned locks compiled from them with
+pip-tools on Python 3.12:
+
+```bash
+pip install pip-tools
+pip-compile --strip-extras --output-file requirements.txt requirements.in
+pip-compile --strip-extras --output-file requirements-dev.txt requirements-dev.in
+pip-audit -r requirements.txt && pip-audit -r requirements-dev.txt
+```
+
+crawl4ai brings in most of the tree, including a litellm fork
+(`unclecode-litellm`), nltk, numpy, scipy, shapely and pillow, although this
+project does not use those features.
+
+`tscheck/` pins `@playwright/test` to the same release as the Python
+`playwright` package (1.65), so both use the same Chromium download.
+
 ## Measurements
 
 From `devtools/measure.py`, 5 runs on the demo site with the local fake model
@@ -208,7 +237,7 @@ From `devtools/measure.py`, 5 runs on the demo site with the local fake model
 | Tests generated, accepted, rejected | 17, 15, 2 (the 2 are faults the fake adds on purpose) |
 | Accepted files that compile | 100 % (5 of 5 runs) |
 | Accepted tests that pass when run with Playwright | 15 of 15 |
-| Median total time | 6.3 s, of which crawl 4.0 s (including 3 x 0.5 s delay) and two tsc passes 1.7 s |
+| Median total time | 5.4 s, of which crawl 3.3 s (including 3 x 0.5 s delay) and two tsc passes 1.6 s |
 | Prompt size a real model would get | about 1,560 tokens per page (estimate: characters / 4), 2 calls per page |
 
 ## Limits
