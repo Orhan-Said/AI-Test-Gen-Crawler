@@ -1,0 +1,10 @@
+<!doctype html><html><head><title>Log in</title></head><body>
+<nav><a href="/">Home</a></nav>
+<h1>Log in</h1>
+<form action="/session" method="post">
+  <label for="email">Email</label><input type="email" id="email" name="email" required>
+  <label for="password">Password</label><input type="password" id="password" name="password" required minlength="8">
+  <select name="lang" id="lang"><option value="en" selected>English</option><option value="az">Azerbaijani</option></select>
+  <button type="submit">Sign in</button>
+</form>
+</body></html>
