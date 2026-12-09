@@ -43,6 +43,12 @@ export default defineConfig({
 """
 
 
+FAKE_NOTE = ("Model is a LOCAL FAKE (devtools/fake_services.py), not a real model. "
+             "Model timings are not real model latency. Token figures are estimates: "
+             "prompt characters / 4.")
+RULES_NOTE = "No model: ANALYZER_MODE=rules, no key. Test cases come from fixed rules."
+
+
 class QuietHandler(SimpleHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -136,9 +142,7 @@ def main():
     sizes = prompt_sizes(scratch / "fake.jsonl") if args.mode == "llm" else {}
     pages = runs[0]["pages_crawled"]
     result = {
-        "note": ("Model is a LOCAL FAKE (devtools/fake_services.py), not a real model. "
-                 "Model timings are not real model latency. Token figures are estimates: "
-                 "prompt characters / 4."),
+        "note": (FAKE_NOTE if args.mode == "llm" else RULES_NOTE),
         "mode": args.mode,
         "crawl_config": "defaults: max depth 2, max pages 20, delay 0.5 s, robots.txt on",
         "push_target": "local bare git repository, not GitHub",

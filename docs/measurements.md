@@ -1,7 +1,10 @@
 # Measurements on the local demo site
 
 Measured on 2026-12-09 with `devtools/measure.py`, on an Apple M3 Max, macOS
-27.2.1, Python 3.12.13, Node 24.18.0, Chromium 133 (Playwright 1.50.0).
+27.2.1, Python 3.12.13, Node 24.18.0, crawl4ai 0.9.6, Playwright 1.65.3
+(Python) and 1.65.2 (`tscheck/`), Chromium headless shell 159, TypeScript
+5.9.3. These runs replace an earlier set made with crawl4ai 0.5.0.post4 and
+Playwright 1.50; the counts did not change.
 
 **The model is a local fake.** `devtools/fake_services.py` answers the
 OpenAI-compatible API with replies built by fixed Python rules. It is not a
@@ -23,8 +26,9 @@ Raw data: `measurements-llm.json` (fake model) and `measurements-rules.json`
   GitHub).
 - After each run, the accepted tests were run with Playwright against the
   same demo site. That step is outside the pipeline and is listed on its own.
-- The machine was shared with other work: the load average was 30 to 40
-  during the runs. Treat timing differences of a second or two as noise.
+- The machine was shared with other work: the 1-minute load average was
+  about 18 to 21 during the runs (16 cores). Treat timing differences of a
+  second or so as noise.
 
 ## Results, fake model, 5 runs
 
@@ -45,17 +49,18 @@ Stage timings in seconds:
 
 | Stage | Median | Min | Max |
 |-------|--------|-----|-----|
-| crawl (browser start, robots.txt, 4 pages, 3 x 0.5 s delay) | 4.040 | 3.555 | 4.986 |
-| analyze (fake model) | 0.030 | 0.023 | 0.142 |
-| generate | 0.000 | 0.000 | 0.003 |
-| compile (tsc, all files) | 0.866 | 0.711 | 2.026 |
-| qa (static rules, fake model review) | 0.030 | 0.023 | 0.049 |
-| recheck (tsc on accepted files) | 0.859 | 0.780 | 1.028 |
-| write | 0.003 | 0.002 | 0.003 |
-| push (local bare repository) | 0.255 | 0.214 | 0.353 |
-| total | 6.281 | 5.309 | 8.311 |
+| crawl (browser start, robots.txt, 4 pages, 3 x 0.5 s delay) | 3.263 | 3.233 | 4.447 |
+| analyze (fake model) | 0.018 | 0.017 | 0.073 |
+| generate | 0.000 | 0.000 | 0.001 |
+| compile (tsc, all files) | 0.808 | 0.704 | 0.826 |
+| qa (static rules, fake model review) | 0.018 | 0.015 | 0.021 |
+| recheck (tsc on accepted files) | 0.796 | 0.712 | 0.991 |
+| write | 0.002 | 0.002 | 0.002 |
+| push (local bare repository) | 0.352 | 0.345 | 0.389 |
+| total | 5.356 | 5.122 | 6.457 |
 
-Running the 15 accepted tests with Playwright (4 workers) took 2.37 to 3.27 s.
+Running the 15 accepted tests with Playwright (4 workers) took 1.86 to 4.05 s
+(the first run includes browser start-up).
 
 ### Scripted faults
 
@@ -83,10 +88,11 @@ often a real model writes bad tests.
 The one failing test is "Every image has alt text" on `/`. The demo home page
 has an image without an `alt` attribute, so the test finds a real defect.
 
-Median total was 9.937 s (8.097 to 13.580). The rules runs came after the
-fake-model runs while the machine was busier; a second set of five rules runs
-gave a median total of 8.447 s. The work per stage is the same in both modes
-except analyze and qa.
+Median total was 5.962 s (5.849 to 5.993): crawl 3.531, compile 0.978,
+recheck 0.986, push 0.445, all other stages under 0.02. Running the 23 tests
+took 7.6 to 8.1 s, most of it the failing alt-text test waiting for its
+assertion timeout. The work per stage is the same in both modes except
+analyze and qa.
 
 ## What a real model would need
 

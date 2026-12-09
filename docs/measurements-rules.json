@@ -1,5 +1,5 @@
 {
-  "note": "Model is a LOCAL FAKE (devtools/fake_services.py), not a real model. Model timings are not real model latency. Token figures are estimates: prompt characters / 4.",
+  "note": "No model: ANALYZER_MODE=rules, no key. Test cases come from fixed rules.",
   "mode": "rules",
   "crawl_config": "defaults: max depth 2, max pages 20, delay 0.5 s, robots.txt on",
   "push_target": "local bare git repository, not GitHub",
@@ -7,15 +7,15 @@
     {
       "run": 1,
       "timings": {
-        "crawl": 4.9109,
-        "analyze": 0.0081,
-        "generate": 0.0004,
-        "compile": 1.4748,
-        "qa": 0.0139,
-        "recheck": 2.8508,
-        "write": 0.0038,
-        "push": 0.674,
-        "total": 9.9371
+        "crawl": 3.7844,
+        "analyze": 0.004,
+        "generate": 0.0008,
+        "compile": 0.8428,
+        "qa": 0.0072,
+        "recheck": 0.8119,
+        "write": 0.0049,
+        "push": 0.4049,
+        "total": 5.8611
       },
       "pages_crawled": 4,
       "pages_with_accepted_tests": 4,
@@ -28,20 +28,20 @@
       "llm_calls": 0,
       "run_passed": 22,
       "run_failed": 1,
-      "run_seconds": 8.982
+      "run_seconds": 7.815
     },
     {
       "run": 2,
       "timings": {
-        "crawl": 4.9031,
-        "analyze": 0.0038,
-        "generate": 0.0006,
-        "compile": 1.5161,
-        "qa": 0.0049,
-        "recheck": 1.1705,
-        "write": 0.0039,
-        "push": 0.4934,
-        "total": 8.0966
+        "crawl": 3.5305,
+        "analyze": 0.0067,
+        "generate": 0.0007,
+        "compile": 0.9777,
+        "qa": 0.0128,
+        "recheck": 0.9858,
+        "write": 0.0023,
+        "push": 0.4453,
+        "total": 5.962
       },
       "pages_crawled": 4,
       "pages_with_accepted_tests": 4,
@@ -54,20 +54,20 @@
       "llm_calls": 0,
       "run_passed": 22,
       "run_failed": 1,
-      "run_seconds": 10.863
+      "run_seconds": 7.905
     },
     {
       "run": 3,
       "timings": {
-        "crawl": 6.477,
-        "analyze": 0.0353,
-        "generate": 0.0009,
-        "compile": 2.6771,
-        "qa": 0.0286,
-        "recheck": 3.9686,
-        "write": 0.0019,
-        "push": 0.3897,
-        "total": 13.5798
+        "crawl": 3.3786,
+        "analyze": 0.0055,
+        "generate": 0.0003,
+        "compile": 1.1087,
+        "qa": 0.0124,
+        "recheck": 1.0211,
+        "write": 0.0025,
+        "push": 0.4545,
+        "total": 5.9838
       },
       "pages_crawled": 4,
       "pages_with_accepted_tests": 4,
@@ -80,20 +80,20 @@
       "llm_calls": 0,
       "run_passed": 22,
       "run_failed": 1,
-      "run_seconds": 12.169
+      "run_seconds": 8.042
     },
     {
       "run": 4,
       "timings": {
-        "crawl": 5.9108,
-        "analyze": 0.0196,
-        "generate": 0.0014,
-        "compile": 3.1217,
-        "qa": 0.0292,
-        "recheck": 2.1651,
-        "write": 0.0034,
-        "push": 0.2994,
-        "total": 11.5509
+        "crawl": 3.6071,
+        "analyze": 0.0067,
+        "generate": 0.0006,
+        "compile": 1.074,
+        "qa": 0.012,
+        "recheck": 0.8801,
+        "write": 0.002,
+        "push": 0.41,
+        "total": 5.993
       },
       "pages_crawled": 4,
       "pages_with_accepted_tests": 4,
@@ -106,20 +106,20 @@
       "llm_calls": 0,
       "run_passed": 22,
       "run_failed": 1,
-      "run_seconds": 11.357
+      "run_seconds": 7.799
     },
     {
       "run": 5,
       "timings": {
-        "crawl": 6.0903,
-        "analyze": 0.0125,
-        "generate": 0.0015,
-        "compile": 1.4803,
-        "qa": 0.0127,
-        "recheck": 1.2938,
-        "write": 0.0031,
-        "push": 0.4085,
-        "total": 9.303
+        "crawl": 3.3426,
+        "analyze": 0.0033,
+        "generate": 0.0003,
+        "compile": 0.9673,
+        "qa": 0.0098,
+        "recheck": 1.0103,
+        "write": 0.0028,
+        "push": 0.5116,
+        "total": 5.8485
       },
       "pages_crawled": 4,
       "pages_with_accepted_tests": 4,
@@ -132,54 +132,54 @@
       "llm_calls": 0,
       "run_passed": 22,
       "run_failed": 1,
-      "run_seconds": 10.285
+      "run_seconds": 7.96
     }
   ],
   "stages": {
     "crawl": {
-      "median": 5.9108,
-      "min": 4.9031,
-      "max": 6.477
+      "median": 3.5305,
+      "min": 3.3426,
+      "max": 3.7844
     },
     "analyze": {
-      "median": 0.0125,
-      "min": 0.0038,
-      "max": 0.0353
+      "median": 0.0055,
+      "min": 0.0033,
+      "max": 0.0067
     },
     "generate": {
-      "median": 0.0009,
-      "min": 0.0004,
-      "max": 0.0015
+      "median": 0.0006,
+      "min": 0.0003,
+      "max": 0.0008
     },
     "compile": {
-      "median": 1.5161,
-      "min": 1.4748,
-      "max": 3.1217
+      "median": 0.9777,
+      "min": 0.8428,
+      "max": 1.1087
     },
     "qa": {
-      "median": 0.0139,
-      "min": 0.0049,
-      "max": 0.0292
+      "median": 0.012,
+      "min": 0.0072,
+      "max": 0.0128
     },
     "recheck": {
-      "median": 2.1651,
-      "min": 1.1705,
-      "max": 3.9686
+      "median": 0.9858,
+      "min": 0.8119,
+      "max": 1.0211
     },
     "write": {
-      "median": 0.0034,
-      "min": 0.0019,
-      "max": 0.0039
+      "median": 0.0025,
+      "min": 0.002,
+      "max": 0.0049
     },
     "push": {
-      "median": 0.4085,
-      "min": 0.2994,
-      "max": 0.674
+      "median": 0.4453,
+      "min": 0.4049,
+      "max": 0.5116
     },
     "total": {
-      "median": 9.9371,
-      "min": 8.0966,
-      "max": 13.5798
+      "median": 5.962,
+      "min": 5.8485,
+      "max": 5.993
     }
   },
   "prompt_chars_per_request": {},
