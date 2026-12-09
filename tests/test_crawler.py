@@ -1,5 +1,6 @@
 # pylint: disable=protected-access,use-implicit-booleaness-not-comparison
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -8,6 +9,7 @@ from crawler import (
     Crawl4AIFetcher,
     FetchResult,
     RobotsPolicy,
+    _small_page_flagged_as_blocked,
     crawl_website,
     extract_links,
     normalize_url,
@@ -199,3 +201,19 @@ def test_links_resolve_against_the_redirected_url_and_other_hosts_are_dropped():
                                                fetcher=fetcher, robots=AllowAll()))
     assert [p.url for p in pages] == [f"{BASE}/", f"{BASE}/old", f"{BASE}/new/child/"]
     assert (f"{BASE}/away/", "redirected to another host: http://elsewhere.test/") in skipped
+
+
+def crawl4ai_result(status, message, html="<html><body>Team</body></html>"):
+    return SimpleNamespace(url="http://x.test/", status_code=status, error_message=message,
+                           html=html)
+
+
+@pytest.mark.parametrize("status, message, html, kept", [
+    (200, "Blocked by anti-bot protection: Structural: minimal_text", "<body>x</body>", True),
+    (403, "Blocked by anti-bot protection: Tier 1: captcha", "<body>x</body>", False),
+    (200, "Blocked by anti-bot protection: Structural: no <body> tag", "", False),
+    (200, "net::ERR_CONNECTION_REFUSED", "<body>x</body>", False),
+    (None, "Blocked by anti-bot protection: timeout", "<body>x</body>", False),
+])
+def test_only_2xx_pages_with_html_survive_the_antibot_guess(status, message, html, kept):
+    assert _small_page_flagged_as_blocked(crawl4ai_result(status, message, html)) is kept

@@ -3,11 +3,13 @@
 The crawl loop is plain Python. Fetching a page is delegated to a fetcher
 object, by default Crawl4AIFetcher (a headless Chromium through crawl4ai).
 Links are read from the rendered HTML here, not from crawl4ai's
-internal/external split, because crawl4ai 0.5.0.post4 marks every link on
-a host:port site (for example http://127.0.0.1:8765/) as external.
+internal/external split: crawl4ai 0.5 marked every link on a host:port site
+(for example http://127.0.0.1:8765/) as external, and keeping link rules in
+one place makes them testable without a browser.
 """
 import asyncio
 import logging
+import os
 import re
 import urllib.error
 import urllib.request
@@ -23,6 +25,7 @@ from config import CrawlConfig
 logger = logging.getLogger(__name__)
 
 DEFAULT_PORTS = {"http": 80, "https": 443}
+ANTIBOT_PREFIX = "Blocked by anti-bot protection"
 
 
 @dataclass(frozen=True)
@@ -137,10 +140,28 @@ class RobotsPolicy:
         return self._parser(url).crawl_delay(self.user_agent) or 0
 
 
+def _small_page_flagged_as_blocked(result):
+    """True when crawl4ai failed a page only because its anti-bot guess fired.
+
+    crawl4ai 0.9 marks a 2xx page under 50 KB with little visible text as
+    "blocked" (for example a short team page). This crawler does not try to
+    get past bot protection, so a 2xx answer with HTML is kept as the page;
+    a real block page usually answers 403, 429 or 503 and still fails.
+    """
+    status = result.status_code or 0
+    message = result.error_message or ""
+    if message.startswith(ANTIBOT_PREFIX) and 200 <= status < 300 and result.html:
+        logger.warning("Keeping %s although crawl4ai flagged it: %s", result.url, message)
+        return True
+    return False
+
+
 class Crawl4AIFetcher:
     """Fetches rendered HTML with crawl4ai. Use as an async context manager."""
 
     def __init__(self, config):
+        # crawl4ai 0.9 prints an advert for its hosted service unless this is set.
+        os.environ.setdefault("CRAWL4AI_NO_CLOUD_NOTICE", "1")
         # Imported here so tests that inject a fake fetcher do not load a browser stack.
         # pylint: disable-next=import-outside-toplevel
         from crawl4ai import AsyncWebCrawler, BrowserConfig, CacheMode, CrawlerRunConfig
@@ -170,7 +191,7 @@ class Crawl4AIFetcher:
 
     async def fetch(self, url):
         result = await self._crawler.arun(url=url, config=self._run_config)
-        if not result.success:
+        if not result.success and not _small_page_flagged_as_blocked(result):
             raise RuntimeError(result.error_message or "crawl4ai reported failure")
         title = (result.metadata or {}).get("title") or ""
         return FetchResult(html=result.html, title=title, status=result.status_code,
