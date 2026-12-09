@@ -1,162 +1,227 @@
-# Test Generation Crawler
+# AI Test Gen Crawler
 
-## Overview
+Give it a start URL. It crawls the site within limits you set, writes a
+Playwright page object and a set of Playwright tests in TypeScript for each
+page, and puts every test through a QA gate. Only tests that pass the gate
+are written out (and, if you ask, pushed to a new branch of a git
+repository). A report lists every test as accepted or rejected, with reasons.
 
-This project is a sophisticated test generation system that combines web crawling capabilities with automated test creation. It consists of a Python backend for crawling and test generation, along with a Next.js frontend interface for user interaction.
+It runs with no accounts and no API keys. A key for an OpenAI-compatible
+model adds model-written test cases and a model review step.
 
-## Architecture
+## What happens in a run
 
-The system is built with a modular architecture consisting of several key components:
+| Stage | What it does | File |
+|-------|--------------|------|
+| crawl | Headless Chromium (through crawl4ai) visits pages breadth first, within max depth, max pages, a delay between requests, include and exclude patterns, the same-host rule and robots.txt. Each page is saved to the page store. | `crawler.py` |
+| analyze | Reads each page into a page model: navigation, headings, links, buttons, form fields and images, each with a key and a Playwright locator. Then writes test cases for it (see below). | `analyzer.py` |
+| generate | Turns the page model into `pages/<page>.page.ts` and the cases into `tests/<page>.spec.ts`. | `generator.py` |
+| compile | Runs `tsc --noEmit` over every generated file and maps each error to the test it falls in. | `compile_check.py` |
+| qa | Accepts or rejects each test (see "The QA gate"). | `qa_validator.py` |
+| recheck | Rebuilds each spec file from its accepted tests only and runs `tsc` again on those files. The run fails if they do not compile. | `main.py` |
+| write | Writes the accepted files and `qa_report.json` and `qa_report.md` to `outputs/<run id>/`. | `main.py`, `report.py` |
+| push | Optional. Clones `REPO_URL`, commits the accepted files on a new branch `auto-generated-tests-<time>` and pushes it. It does not open a pull request. | `repo_integrator.py` |
 
-### Backend Components
+## Where the model is used, and where it is not
 
-- **Crawler (crawler.py)**: Handles web crawling functionality to extract relevant information from target websites
-- **Generator (generator.py)**: Creates test cases based on crawled data
-- **Analyzer (analyzer.py)**: Analyzes crawled content and structures for test generation
-- **QA Validator (qa_validator.py)**: Validates generated tests for quality assurance
-- **Repository Integrator (repo_integrator.py)**: Manages integration with version control systems
-- **API (api.py)**: Provides RESTful endpoints for frontend communication
+Test cases come from one of two places, per page:
 
-### Frontend Components (UI/)
+- **Rules** (`ANALYZER_MODE=rules`, or `auto` with no key). Fixed rules over
+  the page model: the page title, the main heading, the navigation, each
+  same-site link (click it, check the URL), images without alt text, buttons
+  outside forms, and for each form "fields accept input" and "does not submit
+  with empty required fields". No network calls.
+- **Model** (`ANALYZER_MODE=llm`, or `auto` with a key). The model is sent the
+  page model as JSON (not the raw HTML) and asked for up to 8 test cases in a
+  fixed step format. The reply is checked against a JSON schema
+  (`schemas.py`). If the call fails or the reply does not match, the rules
+  are used for that page and the report says so.
 
-- Next.js application with TypeScript
-- Tailwind CSS for styling
-- Component-based architecture
-- Theme support
+Both sources use the same step format, so the generator can turn any valid
+case into TypeScript that uses the page object's locators.
 
-### Database
+## The QA gate
 
-- Supabase integration for data persistence
-- Custom client implementation in utils/SupabaseClient.py
+A test is accepted only when every check that ran says yes:
 
-## Setup Instructions
+1. **Schema**: the case matches the test case schema.
+2. **Static rules**: it opens the page first; it has at least one assertion;
+   it does not end on an action; every element it uses is on the page; fills
+   and selects target form fields with non-empty values, and selects use a
+   real option; it does not click a link to another host; URL checks use a
+   path; its title and steps do not duplicate another test on the page.
+3. **Compile**: `tsc` reports no error inside the test, and none in the page
+   object or the file header.
+4. **Model review** (only with a key): the model returns
+   `{"verdicts": [{"id", "verdict": "accept" | "reject", "reasons": [...]}]}`,
+   checked against a schema. Tests that failed checks 1 to 3 are not sent. If
+   the call fails, the reply does not match the schema, or a test gets no
+   verdict, those tests are rejected (the gate fails closed).
 
-### Prerequisites
+Without a key, checks 1 to 3 still gate. With `COMPILE_CHECK=skip`, check 3
+is skipped and the report marks it as skipped.
 
-- Python 3.x
-- Node.js and npm
-- Supabase account
+## Quick start with no keys
 
-### Backend Setup
+Needs Python 3.10 or later (3.12 tested) and Node 18 or later (24 tested).
 
-1. Clone the repository
-2. Create a virtual environment:
-   ```bash
-   python -m venv venv
-   source venv/bin/activate  # On Windows: venv\Scripts\activate
-   ```
-3. Install Python dependencies:
-   ```bash
-   pip install -r requirements.txt
-   ```
-4. Copy `.env.example` to `.env` and configure environment variables
+```bash
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r requirements-dev.txt
+.venv/bin/python -m playwright install chromium
+(cd tscheck && npm ci)        # tsc and Playwright types for the compile check
 
-### Frontend Setup
+# Terminal 1: the demo site
+python3 -m http.server 8765 --directory devtools/demo_site
 
-1. Navigate to the UI directory:
-   ```bash
-   cd UI
-   ```
-2. Install dependencies:
-   ```bash
-   npm install
-   ```
-3. Start the development server:
-   ```bash
-   npm run dev
-   ```
+# Terminal 2: a run with rules only
+.venv/bin/python main.py http://127.0.0.1:8765/
+```
 
-## Usage
+The last line prints the report path, for example
+`outputs/<run id>/qa_report.md`.
 
-### Basic Usage
+To try the model path without a real model, start the local fake (it is not
+a model; it builds replies with fixed rules, and adds two broken cases on
+purpose so the gate has something to reject):
 
-1. Start the backend server
-2. Launch the frontend application
-3. Use the web interface to:
-   - Configure crawling parameters
-   - Start crawling sessions
-   - Generate tests
-   - View and export results
+```bash
+.venv/bin/python devtools/fake_services.py --port 8766
+OPENAI_API_KEY=fake OPENAI_BASE_URL=http://127.0.0.1:8766/v1 \
+  .venv/bin/python main.py http://127.0.0.1:8765/
+```
 
-### API Endpoints
+## Setup with keys
 
-The system exposes several RESTful endpoints:
+Copy `.env.example` to `.env` and fill in what you need. Every value is
+optional.
 
-- `POST /api/crawl`: Start a new crawling session
-- `GET /api/status`: Check crawling status
-- `POST /api/generate`: Generate tests from crawled data
-- `GET /api/results`: Retrieve generated test results
+- **Model**: `OPENAI_API_KEY`, and optionally `OPENAI_MODEL` (default
+  `gpt-4o-mini`) and `OPENAI_BASE_URL` for any OpenAI-compatible server. The
+  model must support `response_format: {"type": "json_object"}`.
+- **Supabase**: run `sql/supabase_schema.sql` in the Supabase SQL editor, then
+  set `STORAGE=supabase`, `SUPABASE_URL` and `SUPABASE_KEY`. The SQL turns on
+  row level security with no policies, so use the service role key, on the
+  server only.
+- **Push**: `PUSH_TO_REPO=true` (or `--push`) and `REPO_URL`. For an `https`
+  URL also set `GITHUB_TOKEN`; it is passed to git as an HTTP header through
+  the environment, not in the URL. A local path needs no token.
 
-## Configuration
+## Running
 
-### Environment Variables
+### Command line
 
-Required environment variables (see `.env.example`):
+```bash
+.venv/bin/python main.py https://example.com/ --max-pages 10 --max-depth 1 \
+  --exclude '/logout' --exclude '\.pdf$'
+```
 
-- Database credentials
-- API keys
-- Service configurations
+| Option | Variable | Default | Meaning |
+|--------|----------|---------|---------|
+| `--max-depth N` | `CRAWL_MAX_DEPTH` | 2 | Links followed from the start page. 0 crawls only the start page. |
+| `--max-pages N` | `CRAWL_MAX_PAGES` | 20 | Pages crawled at most. |
+| `--delay S` | `CRAWL_DELAY_SECONDS` | 0.5 | Seconds between requests. A larger robots.txt `Crawl-delay` wins. |
+| `--include RE` | `CRAWL_INCLUDE` (comma-separated) | none | Python regex; a URL must match one. The start URL is always crawled. |
+| `--exclude RE` | `CRAWL_EXCLUDE` (comma-separated) | none | Python regex; a matching URL is skipped. |
+| `--allow-other-hosts` | `CRAWL_SAME_HOST=false` | same host only | "Same host" means same scheme, host and port. |
+| `--ignore-robots` | `CRAWL_RESPECT_ROBOTS=false` | robots.txt on | A 4xx robots.txt means no rules; a 5xx or no answer means crawl nothing (RFC 9309). |
+| `--headed` | `CRAWL_HEADLESS=false` | headless | Show the browser window. |
+| `--reuse-stored` | `CRAWL_REUSE_STORED_PAGES=true` | off | Use HTML already in the page store instead of fetching again. |
+| `--analyzer MODE` | `ANALYZER_MODE` | auto | `auto`, `llm` or `rules`. |
+| `--skip-compile` | `COMPILE_CHECK=skip` | on | Skip tsc. |
+| `--push` | `PUSH_TO_REPO=true` | off | Push accepted files to `REPO_URL`. |
+| `--repo-url URL` | `REPO_URL` | none | Target repository. |
+| `--output-dir DIR` | `OUTPUT_DIR` | `outputs` | Where run folders go. |
+| `--storage KIND` | `STORAGE` | sqlite | `sqlite` (file at `SQLITE_PATH`, default `data/crawler.db`), `supabase` or `none`. |
 
-### Frontend Configuration
+crawl4ai 0.5.0.post4 labels every link on a `host:port` site as external.
+The crawler therefore reads links from the rendered HTML itself, so local
+sites such as `http://127.0.0.1:8765/` crawl fully.
 
-- `next.config.ts`: Next.js configuration
-- `tailwind.config.ts`: Tailwind CSS settings
-- `tsconfig.json`: TypeScript configuration
+### API
 
-## Components
+```bash
+.venv/bin/uvicorn api:app --port 8000
+```
 
-### Crawler
+| Method | Path | Body or answer |
+|--------|------|----------------|
+| `POST` | `/crawl` | Body: `{"url": "...", "max_depth", "max_pages", "delay_seconds", "include_patterns", "exclude_patterns", "same_host", "respect_robots", "analyzer_mode", "push"}`; only `url` is required. Answers 202 with `run_id`, `status_url` and `results_url`. |
+| `GET` | `/status/{run_id}` | `state` (`queued`, `running`, `done`, `failed`), current `stage`, counts so far, `error`, timings. |
+| `GET` | `/results/{run_id}` | The full report: every test with verdict, reasons and code. 409 until the run is done. |
+| `GET` | `/runs` | Status of every run since the server started. |
 
-The crawler component supports:
+Run state lives in memory and is lost on restart; report files stay on disk.
+`CORS_ORIGINS` (comma-separated, default `http://localhost:3000`) sets which
+browser origins may call the API. The API makes the server's browser open any
+URL it is given, so run it on your own machine or network, not on the public
+internet.
 
-- Configurable crawling depth
-- URL filtering
-- Rate limiting
-- Custom header support
+### Web UI
 
-### Generator
+```bash
+cd UI
+npm ci
+NEXT_PUBLIC_API_URL=http://localhost:8000 npm run dev
+```
 
-Test generation features:
+Open `http://localhost:3000`, enter a URL, max pages and max depth. The page
+shows each stage as it runs, then the counts and a table of every test with
+its verdict and reasons. `NEXT_PUBLIC_API_URL` is read at build time.
 
-- Multiple test formats
-- Customizable templates
-- Validation rules
-- Export options
+## Output
 
-### Analyzer
+`outputs/<run id>/` holds:
 
-Analysis capabilities:
+- `pages/<page>.page.ts` and `tests/<page>.spec.ts` for pages with at least
+  one accepted test. The specs use absolute URLs, so they run without a
+  `baseURL`.
+- `qa_report.json`: crawl settings, crawled and skipped URLs with reasons,
+  counts, stage timings, model usage, and every test with its steps, code,
+  checks, verdict and reasons.
+- `qa_report.md`: the same, as tables.
 
-- Content structure analysis
-- Pattern recognition
-- Test coverage optimization
+## Tests and lint
 
-### QA Validator
+```bash
+.venv/bin/python -m pytest              # 76 tests
+.venv/bin/python -m pytest -m "not e2e" # skip the 2 browser tests
+.venv/bin/python -m flake8 --config .flake8 *.py utils/*.py tests/*.py devtools/*.py
+.venv/bin/python -m pylint --rcfile=.pylintrc *.py utils/*.py tests/*.py devtools/*.py
+```
 
-Validation features:
+The suite covers the crawl limits, the analyzer in both modes, generated code
+compiling with tsc, the QA gate's accept and reject paths, both page stores,
+the push to a local bare repository, the API, and two end-to-end runs against
+the demo site with a real headless browser (one with the fake model, one with
+no key). The end-to-end tests skip themselves if Chromium or `tscheck/` is
+not installed.
 
-- Syntax checking
-- Coverage analysis
-- Quality metrics
-- Compliance verification
+## Measurements
 
-### Repository Integrator
+From `devtools/measure.py`, 5 runs on the demo site with the local fake model
+(not a real model). Full method and numbers: `docs/measurements.md`.
 
-Version control features:
+| What | Result |
+|------|--------|
+| Pages crawled | 4 (the fifth is disallowed by robots.txt) |
+| Tests generated, accepted, rejected | 17, 15, 2 (the 2 are faults the fake adds on purpose) |
+| Accepted files that compile | 100 % (5 of 5 runs) |
+| Accepted tests that pass when run with Playwright | 15 of 15 |
+| Median total time | 6.3 s, of which crawl 4.0 s (including 3 x 0.5 s delay) and two tsc passes 1.7 s |
+| Prompt size a real model would get | about 1,560 tokens per page (estimate: characters / 4), 2 calls per page |
 
-- Git integration
-- Commit management
-- Branch handling
-- CI/CD support
+## Limits
 
-## Contributing
+- Real model quality and latency have not been measured; only the local fake
+  has been run.
+- Tests check what the page showed at crawl time. They do not log in, and
+  forms are only filled, not submitted with valid data.
+- Crawling is one page at a time. There is no sitemap support and no login.
+- Run state in the API is in memory. Nothing is realtime; the UI polls once
+  a second.
+- Pushing creates a branch; it does not open a pull request or run CI.
 
-1. Fork the repository
-2. Create a feature branch
-3. Commit changes
-4. Push to the branch
-5. Create a Pull Request
+## Licence
 
-## License
-
-GNU GENERAL PUBLIC LICENSE
+GPL-3.0. See `LICENSE`.
