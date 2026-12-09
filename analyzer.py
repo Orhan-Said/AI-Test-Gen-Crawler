@@ -1,617 +1,376 @@
-from bs4 import BeautifulSoup
-from langchain_openai import ChatOpenAI
-from langchain.prompts import PromptTemplate
-import json
-import os
-from dotenv import load_dotenv
-import logging
-import hashlib
-from datetime import datetime, timedelta
-from pathlib import Path
-import time
+"""Turn a page's HTML into a page model and a list of test cases.
 
-# Configure logging
-logging.basicConfig(level=logging.INFO)
+The page model lists the elements a test can use (navigation, headings,
+links, buttons, form fields, images), each with a key and a Playwright
+locator. Test cases come from one of two sources:
+
+* rules: fixed rules over the page model (always available, no network).
+* llm: an OpenAI-compatible model gets the page model as JSON and writes
+  cases in the same step format. Its reply is checked against
+  schemas.TEST_CASES_REPLY_SCHEMA. If the call fails or the reply does not
+  match, the rules are used for that page and the reason is recorded.
+"""
+import json
+import logging
+import re
+from dataclasses import dataclass, field
+from urllib.parse import urljoin, urlsplit
+
+from bs4 import BeautifulSoup
+
+from llm import LLMError
+from schemas import TEST_CASES_REPLY_SCHEMA, schema_errors
+
 logger = logging.getLogger(__name__)
 
-# Cache configuration
-CACHE_DIR = Path(os.path.dirname(os.path.abspath(__file__))) / ".cache"
-CACHE_DURATION = timedelta(hours=24)
-RATE_LIMIT_DELAY = 1  # seconds between API calls
-last_api_call = datetime.min
-
-# Ensure cache directory exists
-CACHE_DIR.mkdir(exist_ok=True)
-
-
-def get_cache_key(url, html):
-    """Generate a unique cache key based on URL and HTML content."""
-    content = f"{url}{html}".encode('utf-8')
-    return hashlib.sha256(content).hexdigest()
-
-
-def get_cached_result(cache_key):
-    """Retrieve cached result if it exists and is not expired."""
-    cache_file = CACHE_DIR / f"{cache_key}.json"
-    if not cache_file.exists():
-        return None
-
-    try:
-        with cache_file.open('r') as f:
-            cached_data = json.load(f)
-
-        cached_time = datetime.fromisoformat(cached_data['timestamp'])
-        if datetime.now() - cached_time > CACHE_DURATION:
-            cache_file.unlink()  # Remove expired cache
-            return None
-
-        return cached_data['result']
-    except Exception as e:
-        logger.warning(f"Cache read error: {e}")
-        return None
-
-
-def cache_result(cache_key, result):
-    """Cache the analysis result."""
-    cache_file = CACHE_DIR / f"{cache_key}.json"
-    try:
-        cache_data = {
-            'timestamp': datetime.now().isoformat(),
-            'result': result
-        }
-        with cache_file.open('w') as f:
-            json.dump(cache_data, f)
-    except Exception as e:
-        logger.warning(f"Cache write error: {e}")
-
-
-# Load environment variables
-load_dotenv()
-
-# Validate API key
-api_key = os.getenv("OPENAI_API_KEY")
-if not api_key:
-    raise ValueError("OPENAI_API_KEY environment variable is not set")
-
-# Initialize ChatOpenAI with proper configuration
-try:
-    llm = ChatOpenAI(
-        model="gpt-4",
-        api_key=api_key,
-        temperature=0
-    )
-except Exception as e:
-    logger.error(f"Failed to initialize ChatOpenAI: {e}")
-    raise
-
-
-def extract_forms(html):
-    """
-    Extract forms and their inputs from HTML using BeautifulSoup.
-    Includes comprehensive form metadata for better test generation.
-
-    Args:
-        html (str): The HTML content of the page.
-
-    Returns:
-        list: List of structured form data.
-
-    Raises:
-        ValueError: If HTML content is empty or invalid.
-    """
-    if not html or not html.strip():
-        raise ValueError("Empty HTML content provided")
-
-    try:
-        soup = BeautifulSoup(html, 'html.parser')
-        forms = soup.find_all('form')
-        structured_forms = []
-
-        for form in forms:
-            form_data = {
-                'action': form.get('action', ''),
-                'method': form.get('method', 'GET').upper(),
-                'id': form.get('id', ''),
-                'class': form.get('class', []),
-                'inputs': [],
-                'validation': {
-                    'novalidate': form.get('novalidate') is not None,
-                    'enctype': form.get('enctype', 'application/x-www-form-urlencoded')
-                }
-            }
-
-            # Process all form controls
-            for control in form.find_all(['input', 'select', 'textarea', 'button']):
-                input_data = {
-                    'type': control.get('type', 'text' if control.name == 'input' else control.name),
-                    'name': control.get('name', ''),
-                    'id': control.get('id', ''),
-                    'required': control.get('required') is not None,
-                    'disabled': control.get('disabled') is not None,
-                    'readonly': control.get('readonly') is not None,
-                    'maxlength': control.get('maxlength', ''),
-                    'minlength': control.get('minlength', ''),
-                    'pattern': control.get('pattern', ''),
-                    'placeholder': control.get('placeholder', ''),
-                    'value': control.get('value', ''),
-                    'class': control.get('class', [])
-                }
-
-                # Get associated label text
-                label = None
-                if input_data['id']:
-                    label = form.find('label', attrs={'for': input_data['id']})
-                if not label and control.parent.name == 'label':
-                    label = control.parent
-                input_data['label'] = label.get_text(
-                    strip=True) if label else ''
-
-                # Additional attributes for specific input types
-                if input_data['type'] in ['number', 'range']:
-                    input_data.update({
-                        'min': control.get('min', ''),
-                        'max': control.get('max', ''),
-                        'step': control.get('step', '')
-                    })
-                elif input_data['type'] == 'select':
-                    input_data['options'] = [
-                        {'value': opt.get('value', ''),
-                         'text': opt.get_text(strip=True),
-                         'selected': opt.get('selected') is not None}
-                        for opt in control.find_all('option')
-                    ]
-
-                form_data['inputs'].append(input_data)
-
-            structured_forms.append(form_data)
-
-        return structured_forms
-
-    except Exception as e:
-        logger.error(f"Error extracting forms: {str(e)}")
-        raise ValueError(f"Failed to parse HTML content: {str(e)}")
-
-
-prompt = PromptTemplate(
-    input_variables=["forms", "url"],
-    template="""
-You are an expert QA engineer specializing in web form testing, accessibility, and security. Given the following forms extracted from the web page at {url}, generate comprehensive test cases and a Page Object Model (POM) class in TypeScript for Playwright.
-
-Consider the following aspects in your test cases:
-1. Functional Testing:
-   - Valid/invalid inputs for each field based on validation rules
-   - Required field validation
-   - Form submission with different combinations
-   - Error message validation
-   
-2. Accessibility Testing:
-   - ARIA attributes and roles
-   - Keyboard navigation
-   - Screen reader compatibility
-   - Focus management
-   
-3. Security Testing:
-   - XSS prevention
-   - CSRF protection
-   - SQL injection prevention
-   - Input sanitization
-   
-4. Edge Cases:
-   - Boundary value analysis
-   - Network conditions
-   - Browser compatibility
-   - Mobile responsiveness
-
-Output in JSON format:
-{{
-  "testCases": [
-    {{
-      "title": "Test case title",
-      "category": "functional|accessibility|security|edge",
-      "priority": "high|medium|low",
-      "preconditions": "Preconditions",
-      "steps": [
-        {{
-          "action": "fill|click|press|focus|blur|wait|assert",
-          "field": "field identifier",
-          "value": "input value if applicable",
-          "description": "Step description"
-        }}
-      ],
-      "expectedResults": {{
-        "type": "redirect|elementVisible|elementHidden|validation|error|success",
-        "details": {{
-          "message": "Expected message or state",
-          "selector": "Element selector if applicable",
-          "url": "Expected URL if applicable"
-        }}
-      }},
-      "testData": {{
-        "valid": ["list of valid test values"],
-        "invalid": ["list of invalid test values"]
-      }},
-      "accessibility": {{
-        "wcag": ["relevant WCAG criteria"],
-        "ariaRoles": ["expected ARIA roles"]
-      }},
-      "security": {{
-        "vectors": ["potential attack vectors"],
-        "mitigations": ["expected security measures"]
-      }}
-    }}
-  ],
-  "pomCode": "TypeScript POM class code with accessibility and security considerations"
-}}
-
-Forms:
-{forms}
-"""
-)
-
-
-def extract_page_elements(html):
-    """
-    Extract various page elements for testing.
-    """
-    if not html or not isinstance(html, str):
-        raise ValueError("Invalid HTML content provided")
-
-    soup = BeautifulSoup(html, 'html.parser')
-    elements = {
-        'links': [],
-        'buttons': [],
-        'images': [],
-        'headings': [],
-        'navigation': [],
-        'forms': extract_forms(html) if html else []
-    }
-
-    # Extract links
-    for link in soup.find_all('a'):
-        elements['links'].append({
-            'text': link.get_text(strip=True),
-            'href': link.get('href', ''),
-            'id': link.get('id', ''),
-            'class': link.get('class', []),
-            'aria_label': link.get('aria-label', '')
-        })
-
-    # Extract buttons
-    for button in soup.find_all(['button', 'input[type="button"]', 'input[type="submit"]']):
-        elements['buttons'].append({
-            'text': button.get_text(strip=True) if button.name == 'button' else button.get('value', ''),
-            'type': button.get('type', 'button'),
-            'id': button.get('id', ''),
-            'class': button.get('class', []),
-            'disabled': button.get('disabled') is not None
-        })
-
-    # Extract images
-    for img in soup.find_all('img'):
-        elements['images'].append({
-            'src': img.get('src', ''),
-            'alt': img.get('alt', ''),
-            'id': img.get('id', ''),
-            'class': img.get('class', [])
-        })
-
-    # Extract headings
-    for heading in soup.find_all(['h1', 'h2', 'h3', 'h4', 'h5', 'h6']):
-        elements['headings'].append({
-            'level': int(heading.name[1]),
-            'text': heading.get_text(strip=True),
-            'id': heading.get('id', ''),
-            'class': heading.get('class', [])
-        })
-
-    # Extract navigation
-    nav = soup.find('nav')
-    if nav:
-        elements['navigation'] = {
-            'items': [{'text': item.get_text(strip=True), 'href': item.get('href', '')}
-                      for item in nav.find_all('a')],
-            'aria_label': nav.get('aria-label', ''),
-            'id': nav.get('id', ''),
-            'class': nav.get('class', [])
-        }
-
-    return elements
-
-
-def analyze_page(html, url, use_cache=True):
-    """
-    Analyze a page's HTML to generate comprehensive test cases and POM code.
-    Includes validation for accessibility and security considerations.
-
-    Args:
-        html (str): The HTML content.
-        url (str): The page URL.
-
-    Returns:
-        dict: Test cases and POM code in JSON format.
-
-    Raises:
-        ValueError: If inputs are invalid or processing fails.
-    """
-    if not html or not isinstance(html, str):
-        raise ValueError("Invalid HTML content provided")
-    if not url or not isinstance(url, str):
-        raise ValueError("Invalid URL provided")
-
-    try:
-        # Check cache first
-        if use_cache:
-            cache_key = get_cache_key(url, html)
-            cached_result = get_cached_result(cache_key)
-            if cached_result:
-                logger.info(f"Using cached result for {url}")
-                return cached_result
-
-        # Extract all page elements
-        page_elements = extract_page_elements(html)
-
-        # Generate test cases based on page elements
-        test_cases = []
-
-        # Navigation tests
-        if page_elements['navigation']:
-            test_cases.append({
-                "title": "Navigation Menu Accessibility",
-                "category": "accessibility",
-                "priority": "high",
-                "preconditions": "Navigation menu is present on the page",
-                "steps": [
-                    {
-                        "action": "assert",
-                        "field": "nav",
-                        "description": "Verify navigation menu is present and accessible"
-                    }
-                ],
-                "expectedResults": {
-                    "type": "elementVisible",
-                    "details": {
-                        "selector": "nav",
-                        "accessibility": True
-                    }
-                },
-                "edgeCases": ["Navigation menu not rendered", "Navigation menu not keyboard accessible"]
-            })
-
-        # Link tests
-        if page_elements['links']:
-            test_cases.append({
-                "title": "Link Functionality",
-                "category": "functional",
-                "priority": "high",
-                "preconditions": "Page contains clickable links",
-                "steps": [
-                    {
-                        "action": "click",
-                        "field": "a",
-                        "description": "Click each link and verify navigation"
-                    }
-                ],
-                "expectedResults": {
-                    "type": "navigation",
-                    "details": {
-                        "verify": "href destination"
-                    }
-                },
-                "edgeCases": ["Link href is invalid", "Link target page not found"]
-            })
-
-        # Image tests
-        if page_elements['images']:
-            test_cases.append({
-                "title": "Image Accessibility",
-                "category": "accessibility",
-                "priority": "high",
-                "preconditions": "Page contains images",
-                "steps": [
-                    {
-                        "action": "assert",
-                        "field": "img",
-                        "description": "Verify all images have alt text"
-                    }
-                ],
-                "expectedResults": {
-                    "type": "attribute",
-                    "details": {
-                        "attribute": "alt",
-                        "present": True
-                    }
-                },
-                "edgeCases": ["Missing alt text", "Empty alt text", "Non-descriptive alt text"]
-            })
-
-        # Form tests
-        if page_elements['forms']:
-            test_cases.extend([{
-                "title": f"Form {i + 1} Validation",
-                "category": "functional",
-                "priority": "high",
-                "preconditions": f"Form {i + 1} is present and accessible on the page",
-                "steps": [
-                    {
-                        "action": "fill",
-                        "field": "form",
-                        "description": "Fill form fields with valid data"
-                    },
-                    {
-                        "action": "submit",
-                        "field": "form",
-                        "description": "Submit form"
-                    }
-                ],
-                "expectedResults": {
-                    "type": "success",
-                    "details": {
-                        "message": "Form submitted successfully"
-                    }
-                },
-                "edgeCases": ["Invalid form data", "Form submission timeout", "Network error during submission"]
-            } for i, _ in enumerate(page_elements['forms'])])
-
-        # Generate POM code
-        # Helper functions for POM code generation
-        def generate_element_getters(elements):
-            getters = []
-
-            if elements['navigation']:
-                getters.append(
-                    "    async getNavigation() {\n        return this.page.locator('nav');\n    }")
-
-            if elements['links']:
-                getters.append(
-                    "    async getLinks() {\n        return this.page.locator('a');\n    }")
-
-            if elements['buttons']:
-                getters.append(
-                    "    async getButtons() {\n        return this.page.locator('button, input[type=\"button\"], input[type=\"submit\"]');\n    }")
-
-            if elements['images']:
-                getters.append(
-                    "    async getImages() {\n        return this.page.locator('img');\n    }")
-
-            if elements['headings']:
-                getters.append(
-                    "    async getHeadings() {\n        return this.page.locator('h1, h2, h3, h4, h5, h6');\n    }")
-
-            if elements['forms']:
-                getters.append(
-                    "    async getForms() {\n        return this.page.locator('form');\n    }")
-
-            return "\n\n".join(getters)
-
-        def generate_element_actions(elements):
-            actions = []
-
-            if elements['navigation']:
-                actions.append("""    async navigateToLink(href: string) {
-        await this.page.click(`nav a[href="${href}"]`);
-    }""")
-
-            if elements['links']:
-                actions.append("""    async clickLink(text: string) {
-        await this.page.click(`a:text("${text}")`);
-    }""")
-
-            if elements['buttons']:
-                actions.append("""    async clickButton(text: string) {
-        await this.page.click(`button:text("${text}"), input[type="button"][value="${text}"], input[type="submit"][value="${text}"]`);
-    }""")
-
-            if elements['forms']:
-                actions.append("""    async fillForm(formIndex: number, data: Record<string, string>) {
-        const form = await this.page.locator('form').nth(formIndex);
-        for (const [name, value] of Object.entries(data)) {
-            await form.locator(`[name="${name}"]`).fill(value);
-        }
-    }
-    
-    async submitForm(formIndex: number) {
-        const form = await this.page.locator('form').nth(formIndex);
-        await form.evaluate(f => f.submit());
-    }""")
-
-            return "\n\n".join(actions)
-
-        def generate_element_assertions(elements):
-            assertions = []
-
-            if elements['navigation']:
-                assertions.append("""    async assertNavigationVisible() {
-        await expect(this.page.locator('nav')).toBeVisible();
-    }""")
-
-            if elements['links']:
-                assertions.append("""    async assertLinkExists(text: string) {
-        await expect(this.page.locator(`a:text("${text}")`)).toBeVisible();
-    }""")
-
-            if elements['images']:
-                assertions.append("""    async assertImagesHaveAlt() {
-        const images = await this.page.locator('img').all();
-        for (const image of images) {
-            await expect(image).toHaveAttribute('alt');
-        }
-    }""")
-
-            if elements['forms']:
-                assertions.append("""    async assertFormExists(index: number) {
-        await expect(this.page.locator('form').nth(index)).toBeVisible();
-    }""")
-
-            return "\n\n".join(assertions)
-
-        # Generate POM code
-        pom_code = f"""
-import {{ Page, Locator, expect }} from '@playwright/test';
-
-export class {url.split('/')[-2].capitalize() if url.split('/')[-2] else 'Home'}Page {{
-    readonly page: Page;
-    
-    constructor(page: Page) {{
-        this.page = page;
-    }}
-
-    // Navigation
-    async goto() {{
-        await this.page.goto('{url}');
-    }}
-
-    // Getters for elements
-{generate_element_getters(page_elements)}
-
-    // Actions
-{generate_element_actions(page_elements)}
-
-    // Assertions
-{generate_element_assertions(page_elements)}
-}}
-"""
-
-        result = {
-            "testCases": test_cases,
-            "pomCode": pom_code,
-            "metadata": {
-                "url": url,
-                "timestamp": os.getenv('CURRENT_TIME', ''),
-                "elementCounts": {
-                    "links": len(page_elements['links']),
-                    "buttons": len(page_elements['buttons']),
-                    "images": len(page_elements['images']),
-                    "headings": len(page_elements['headings']),
-                    "forms": len(page_elements['forms'])
-                }
-            }
-        }
-
-        # Cache successful result
-        if use_cache:
-            cache_result(cache_key, result)
-        return result
-
-    except ValueError as e:
-        logger.error(f"Validation error for {url}: {e}")
-        return {"error": f"Validation error: {str(e)}"}
-    except Exception as e:
-        logger.error(f"Error analyzing page {url}: {e}")
+MAX_LINKS = 15
+MAX_SUBHEADINGS = 5
+MAX_LINK_TESTS = 5
+RESERVED_KEYS = {"page", "url", "goto", "constructor"}
+TEXT_INPUT_TYPES = {"text", "email", "password", "search", "tel", "url", "number", "date"}
+SKIPPED_INPUT_TYPES = {"hidden", "submit", "button", "reset", "image", "file"}
+
+
+@dataclass
+class PageModel:
+    url: str
+    path: str
+    title: str
+    class_name: str
+    slug: str
+    elements: dict = field(default_factory=dict)
+    forms: list = field(default_factory=list)
+
+    def summary(self):
+        """The page model as sent to the model and stored in reports."""
         return {
-            "error": "Analysis error",
-            "details": str(e),
-            "timestamp": os.getenv('CURRENT_TIME', '')
+            "url": self.url,
+            "path": self.path,
+            "title": self.title,
+            "elements": [{"key": key, **{k: v for k, v in el.items() if k != "locator"}}
+                         for key, el in self.elements.items()],
+            "forms": self.forms,
         }
 
 
-if __name__ == "__main__":
-    # Example usage for testing
-    sample_html = """
-    <form action="/login" method="POST">
-        <input type="text" id="username" name="username">
-        <input type="password" id="password" name="password">
-        <input type="submit" id="submit">
-    </form>
+@dataclass
+class Analysis:
+    model: PageModel
+    test_cases: list
+    source: str          # "rules" or "llm"
+    note: str = ""       # why the rules were used in llm mode, if they were
+
+
+def _words(text):
+    return re.findall(r"[A-Za-z0-9]+", text or "")
+
+
+def pascal_case(text, fallback):
+    words = _words(text)[:6] or [fallback]
+    name = "".join(w[:1].upper() + w[1:].lower() for w in words)
+    return name if name[0].isalpha() else f"P{name}"
+
+
+def names_for_url(url):
+    """Class name and file slug from the URL path: /about/team/ -> AboutTeamPage, about-team."""
+    segments = [s for s in urlsplit(url).path.split("/") if s]
+    words = _words(" ".join(segments))
+    if not words:
+        return "HomePage", "home"
+    return pascal_case(" ".join(words), "Home") + "Page", "-".join(w.lower() for w in words)
+
+
+class _KeyMaker:
+    def __init__(self):
+        self.used = set()
+
+    def make(self, text, suffix, fallback):
+        words = _words(text)[:4] or [fallback]
+        key = words[0].lower() + "".join(w[:1].upper() + w[1:].lower() for w in words[1:]) + suffix
+        if key[0].isdigit():
+            key = f"n{key}"
+        if key in RESERVED_KEYS:
+            key = f"{key}Element"
+        base, n = key, 2
+        while key in self.used:
+            key, n = f"{base}{n}", n + 1
+        self.used.add(key)
+        return key
+
+
+def _text(tag):
+    return " ".join(tag.get_text(" ", strip=True).split())
+
+
+def _field_label(soup, control):
+    control_id = control.get("id")
+    if control_id:
+        label = soup.find("label", attrs={"for": control_id})
+        if label and _text(label):
+            return _text(label)
+    parent = control.find_parent("label")
+    if parent:
+        own = _text(parent)
+        if own:
+            return own
+    return (control.get("aria-label") or "").strip()
+
+
+def _css_attr(name, value):
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'[{name}="{escaped}"]'
+
+
+def extract_page_model(html, url):
+    """Read the elements a test can target from the HTML of one page."""
+    if not html or not isinstance(html, str):
+        raise ValueError("Empty or invalid HTML")
+    soup = BeautifulSoup(html, "html.parser")
+    class_name, slug = names_for_url(url)
+    title = _text(soup.title) if soup.title else ""
+    keys = _KeyMaker()
+    elements = {}
+    host = urlsplit(url).netloc
+
+    nav = soup.find("nav")
+    if nav:
+        aria = (nav.get("aria-label") or "").strip()
+        locator = {"role": "navigation", "name": aria} if aria else {"css": "nav", "first": True}
+        elements[keys.make("main nav", "", "nav")] = {"kind": "navigation", "locator": locator}
+
+    h1 = next((h for h in soup.find_all("h1") if _text(h)), None)
+    if h1:
+        elements[keys.make("main", "Heading", "main")] = {
+            "kind": "heading", "level": 1, "text": _text(h1),
+            "locator": {"role": "heading", "name": _text(h1), "level": 1}}
+    for h2 in [h for h in soup.find_all("h2") if _text(h)][:MAX_SUBHEADINGS]:
+        elements[keys.make(_text(h2), "Heading", "section")] = {
+            "kind": "heading", "level": 2, "text": _text(h2),
+            "locator": {"role": "heading", "name": _text(h2), "level": 2}}
+
+    seen_links = set()
+    nav_anchor_ids = {id(a) for a in nav.find_all("a")} if nav else set()
+    for anchor in soup.find_all("a", href=True):
+        name = _text(anchor) or (anchor.get("aria-label") or "").strip()
+        href = urljoin(url, anchor["href"].strip())
+        parts = urlsplit(href)
+        if not name or parts.scheme not in ("http", "https") or name in seen_links:
+            continue
+        seen_links.add(name)
+        elements[keys.make(name, "Link", "link")] = {
+            "kind": "link", "text": name, "href": href, "path": parts.path or "/",
+            "external": parts.netloc != host, "inNav": id(anchor) in nav_anchor_ids,
+            "locator": {"role": "link", "name": name, "first": True}}
+        if len(seen_links) >= MAX_LINKS:
+            break
+
+    forms = []
+    for index, form in enumerate(soup.find_all("form")):
+        form_info = {"index": index, "action": form.get("action", ""),
+                     "method": (form.get("method") or "get").lower(), "fields": [], "submit": None}
+        for control in form.find_all(["input", "select", "textarea"]):
+            ftype = control.get("type", "text").lower() if control.name == "input" else control.name
+            if ftype in SKIPPED_INPUT_TYPES:
+                continue
+            label = _field_label(soup, control)
+            if label:
+                locator = {"label": label}
+            elif control.get("name"):
+                locator = {"css": _css_attr("name", control["name"]), "first": True}
+            else:
+                continue
+            element = {"kind": "field", "fieldType": ftype, "label": label,
+                       "name": control.get("name", ""), "required": control.has_attr("required"),
+                       "form": index, "locator": locator}
+            for attr in ("minlength", "maxlength", "min", "max", "pattern", "placeholder"):
+                if control.get(attr):
+                    element[attr] = control[attr]
+            if control.name == "select":
+                element["options"] = [o.get("value", _text(o)) for o in control.find_all("option")]
+                selected = control.find("option", selected=True)
+                element["selected"] = selected.get("value", _text(selected)) if selected else None
+            key = keys.make(label or control.get("name", ""), "Field", "field")
+            elements[key] = element
+            form_info["fields"].append(key)
+        forms.append(form_info)
+
+    for button in soup.find_all(["button", "input"]):
+        clickable_input = button.get("type", "").lower() in ("submit", "button", "reset")
+        if button.name == "input" and not clickable_input:
+            continue
+        btype = (button.get("type") or ("submit" if button.name == "button" else "")).lower()
+        name = (_text(button) if button.name == "button" else button.get("value", "")).strip()
+        name = name or (button.get("aria-label") or "").strip()
+        if not name:
+            continue
+        parent_form = button.find_parent("form")
+        form_index = soup.find_all("form").index(parent_form) if parent_form else None
+        key = keys.make(name, "Button", "button")
+        elements[key] = {"kind": "button", "text": name, "type": btype, "form": form_index,
+                         "disabled": button.has_attr("disabled"),
+                         "locator": {"role": "button", "name": name}}
+        if form_index is not None and btype == "submit" and forms[form_index]["submit"] is None:
+            forms[form_index]["submit"] = key
+
+    images = soup.find_all("img")
+    if images:
+        elements[keys.make("images", "", "images")] = {
+            "kind": "images", "count": len(images), "locator": {"css": "img"}}
+        elements[keys.make("images without alt", "", "images")] = {
+            "kind": "imagesWithoutAlt", "count": sum(1 for i in images if not i.has_attr("alt")),
+            "locator": {"css": "img:not([alt])"}}
+
+    return PageModel(url=url, path=urlsplit(url).path or "/", title=title,
+                     class_name=class_name, slug=slug, elements=elements, forms=forms)
+
+
+def sample_value(element):
+    """A plausible value for a form field, within its length limits."""
+    ftype = element.get("fieldType", "text")
+    value = {
+        "email": "qa@example.com", "password": "Passw0rd!", "tel": "5551234567",
+        "url": "https://example.com", "date": "2025-01-01", "search": "test",
+        "number": str(element.get("min") or "1"),
+    }.get(ftype, "Sample text")
+    min_len = int(element["minlength"]) if str(element.get("minlength", "")).isdigit() else 0
+    max_len = int(element["maxlength"]) if str(element.get("maxlength", "")).isdigit() else 0
+    if len(value) < min_len:
+        value = value + "x" * (min_len - len(value))
+    if max_len and len(value) > max_len:
+        value = value[:max_len]
+    return value
+
+
+def rule_test_cases(model):
+    """Test cases from fixed rules over the page model."""
+    els = model.elements
+    by_kind = {}
+    for key, el in els.items():
+        by_kind.setdefault(el["kind"], []).append(key)
+    goto = {"action": "goto"}
+    cases = []
+
+    if model.title:
+        cases.append({"title": f"Page title is {model.title}",
+                      "steps": [goto, {"action": "expectTitle", "value": model.title}]})
+    for key in by_kind.get("heading", [])[:1]:
+        cases.append({"title": f"Main heading {els[key]['text']} is visible",
+                      "steps": [goto, {"action": "expectVisible", "element": key}]})
+    for key in by_kind.get("navigation", []):
+        cases.append({"title": "Main navigation is visible",
+                      "steps": [goto, {"action": "expectVisible", "element": key}]})
+
+    links = [k for k in by_kind.get("link", [])
+             if not els[k]["external"] and els[k]["path"] != model.path]
+    links.sort(key=lambda k: not els[k]["inNav"])
+    for key in links[:MAX_LINK_TESTS]:
+        cases.append({"title": f"Link {els[key]['text']} opens {els[key]['path']}",
+                      "steps": [goto, {"action": "click", "element": key},
+                                {"action": "expectUrl", "value": els[key]["path"]}]})
+
+    for key in by_kind.get("imagesWithoutAlt", []):
+        cases.append({"title": "Every image has alt text",
+                      "steps": [goto, {"action": "expectCount", "element": key, "count": 0}]})
+
+    for key in by_kind.get("button", []):
+        button = els[key]
+        if button["form"] is not None:
+            continue
+        steps = [goto, {"action": "expectVisible", "element": key}]
+        if not button["disabled"]:
+            steps.append({"action": "expectEnabled", "element": key})
+        cases.append({"title": f"Button {button['text']} is visible", "steps": steps})
+
+    for form in model.forms:
+        cases.extend(_form_cases(model, form))
+    return cases
+
+
+def _form_cases(model, form):
+    els = model.elements
+    label = f"Form {form['index'] + 1}"
+    fill_steps, checks, required = [], [], []
+    for key in form["fields"]:
+        el = els[key]
+        if el["fieldType"] == "select":
+            options = [o for o in el.get("options", []) if o and o != el.get("selected")]
+            if options:
+                fill_steps.append({"action": "select", "element": key, "value": options[0]})
+                checks.append({"action": "expectValue", "element": key, "value": options[0]})
+        elif el["fieldType"] in TEXT_INPUT_TYPES or el["fieldType"] == "textarea":
+            value = sample_value(el)
+            fill_steps.append({"action": "fill", "element": key, "value": value})
+            checks.append({"action": "expectValue", "element": key, "value": value})
+        if el["required"]:
+            required.append(key)
+
+    cases = []
+    if fill_steps:
+        cases.append({"title": f"{label} fields accept input",
+                      "steps": [{"action": "goto"}, *fill_steps, *checks]})
+    if required and form["submit"]:
+        cases.append({
+            "title": f"{label} does not submit with empty required fields",
+            "steps": [{"action": "goto"},
+                      *({"action": "expectAttribute", "element": k, "name": "required"}
+                        for k in required),
+                      {"action": "click", "element": form["submit"]},
+                      {"action": "expectUrl", "value": model.path}]})
+    return cases
+
+
+ANALYZER_SYSTEM_PROMPT = """You are a senior QA engineer. You write Playwright end-to-end \
+test cases for one web page, using only the elements listed in the page model you are given.
+
+Reply with one JSON object: {"testCases": [ ... ]}. Each test case is
+{"title": string, "purpose": string, "steps": [step, ...]}.
+
+Allowed steps (use element keys exactly as given):
+  {"action": "goto"}                                   open the page; always the first step
+  {"action": "click", "element": KEY}
+  {"action": "fill", "element": KEY, "value": TEXT}
+  {"action": "select", "element": KEY, "value": OPTION_VALUE}
+  {"action": "check", "element": KEY}
+  {"action": "expectVisible", "element": KEY}
+  {"action": "expectEnabled", "element": KEY}
+  {"action": "expectText", "element": KEY, "value": TEXT}
+  {"action": "expectValue", "element": KEY, "value": TEXT}
+  {"action": "expectAttribute", "element": KEY, "name": ATTR}
+  {"action": "expectCount", "element": KEY, "count": N}
+  {"action": "expectUrl", "value": PATH}               URL path after an action
+  {"action": "expectTitle", "value": TEXT}
+
+Rules: every test starts with goto and ends with at least one expect step.
+Do not follow links to other hosts. Prefer tests that a user of this page
+would care about: navigation, forms and their validation, key content.
+Write at most 8 test cases."""
+
+
+def llm_test_cases(model, llm):
+    """Ask the model for test cases. Raises LLMError when the reply is unusable."""
+    user = json.dumps({"task": "generate_test_cases", "page": model.summary()}, indent=1)
+    reply = llm.complete_json(ANALYZER_SYSTEM_PROMPT, user)
+    errors = schema_errors(reply, TEST_CASES_REPLY_SCHEMA)
+    if errors:
+        raise LLMError("reply does not match the test case schema: " + "; ".join(errors[:3]))
+    return reply["testCases"]
+
+
+def analyze_page(html, url, llm=None, mode="auto"):
+    """Build the page model and test cases for one page.
+
+    mode: "rules", "llm", or "auto" (llm when a client is given, else rules).
+    In llm mode without a client this raises ValueError.
     """
-    result = analyze_page(sample_html, "https://example.com/login")
-    print(json.dumps(result, indent=2))
+    model = extract_page_model(html, url)
+    use_llm = mode == "llm" or (mode == "auto" and llm is not None)
+    if not use_llm:
+        return Analysis(model=model, test_cases=rule_test_cases(model), source="rules")
+    if llm is None:
+        raise ValueError("ANALYZER_MODE=llm needs OPENAI_API_KEY")
+    try:
+        return Analysis(model=model, test_cases=llm_test_cases(model, llm), source="llm")
+    except LLMError as error:
+        logger.warning("Model test cases unusable for %s, using rules: %s", url, error)
+        return Analysis(model=model, test_cases=rule_test_cases(model), source="rules",
+                        note=f"model reply unusable, rules used: {error}")

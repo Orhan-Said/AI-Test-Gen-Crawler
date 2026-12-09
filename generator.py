@@ -1,100 +1,129 @@
-import os
+"""Render a page model and its test cases as Playwright TypeScript.
+
+Each page becomes two files:
+  pages/<slug>.page.ts   a page object class with one Locator per element
+  tests/<slug>.spec.ts   one test per case, using the page object
+
+All strings are written with json.dumps, which produces valid JavaScript
+string literals, so text from the crawled page cannot break the syntax.
+"""
 import json
+import re
+
+INDENT = "  "
 
 
-def generate_test_code(test_cases, pom_code, page_url):
-    """
-    Generate TypeScript test code for Playwright.
-
-    Args:
-        test_cases (list): List of test case dictionaries.
-        pom_code (str): POM class code from LLM.
-        page_url (str): The page URL.
-
-    Returns:
-        str: Generated TypeScript test code.
-    """
-    class_name = page_url.split(
-        '/')[-1].capitalize() + 'Page' if page_url.split('/')[-1] else 'HomePage'
-    test_code = f"import {{ test, expect }} from '@playwright/test';\n\n{pom_code}\n\n"
-    for tc in test_cases:
-        test_code += f"test('{tc['title']}', async ({{ page }}) => {{\n"
-        test_code += f"  const pageObject = new {class_name}(page);\n"
-        test_code += f"  // {tc['preconditions']}\n"
-        test_code += f"  await pageObject.goto('{page_url}');\n"
-        for step in tc['steps']:
-            if step['action'] == 'fill':
-                field = step['field'].capitalize()
-                test_code += f"  await pageObject.fill{field}('{step['value']}');\n"
-            elif step['action'] == 'click':
-                field = step['field'].capitalize()
-                test_code += f"  await pageObject.click{field}();\n"
-            elif step['action'] == 'assert':
-                field = step['field'].capitalize()
-                test_code += f"  await pageObject.assert{field}Exists();\n"
-        if tc['expectedResults']['type'] == 'redirect':
-            test_code += f"  await expect(page).toHaveURL('{tc['expectedResults']['url']}');\n"
-        elif tc['expectedResults']['type'] == 'elementVisible':
-            selector = tc['expectedResults']['selector'].replace('.', '')
-            test_code += f"  await expect(pageObject.get{selector}()).toBeVisible();\n"
-        test_code += "});\n\n"
-    return test_code
+def js(value):
+    """A JavaScript string literal for value."""
+    return json.dumps(value)
 
 
-def generate_outputs(test_cases, output_dir):
-    """
-    Generate JSON and Markdown outputs for test cases.
-
-    Args:
-        test_cases (list): List of test case dictionaries.
-        output_dir (str): Directory to save output files.
-    """
-    os.makedirs(output_dir, exist_ok=True)
-
-    # JSON output
-    with open(f"{output_dir}/test_cases.json", 'w') as f:
-        json.dump({"testCases": test_cases}, f, indent=2)
-
-    # Markdown output
-    md_content = "| Title | Preconditions | Steps | Expected Results | Edge Cases |\n"
-    md_content += "|-------|---------------|-------|------------------|------------|\n"
-    for tc in test_cases:
-        steps = "; ".join([f"{s['action']} {s['field']}" +
-                          (f" with '{s['value']}'" if 'value' in s else "") for s in tc['steps']])
-        exp_res = f"{tc['expectedResults']['type']} ({tc['expectedResults'].get('url', tc['expectedResults'].get('selector'))})"
-        edge_cases = "; ".join(tc['edgeCases'])
-        md_content += f"| {tc['title']} | {tc['preconditions']} | {steps} | {exp_res} | {edge_cases} |\n"
-    with open(f"{output_dir}/test_cases.md", 'w') as f:
-        f.write(md_content)
+def locator_code(locator, root="page"):
+    if "role" in locator:
+        options = []
+        if locator.get("name"):
+            options.append(f"name: {js(locator['name'])}, exact: true")
+        if "level" in locator:
+            options.append(f"level: {int(locator['level'])}")
+        suffix = f", {{ {', '.join(options)} }}" if options else ""
+        code = f"{root}.getByRole({js(locator['role'])}{suffix})"
+    elif "label" in locator:
+        code = f"{root}.getByLabel({js(locator['label'])}, {{ exact: true }})"
+    elif "css" in locator:
+        code = f"{root}.locator({js(locator['css'])})"
+    else:
+        raise ValueError(f"Unknown locator: {locator}")
+    return code + (".first()" if locator.get("first") else "")
 
 
-if __name__ == "__main__":
-    # Example usage for testing
-    sample_test_cases = [
-        {
-            "title": "Verify successful login",
-            "preconditions": "User is on the login page",
-            "steps": [
-                {"action": "fill", "field": "username", "value": "valid_user"},
-                {"action": "fill", "field": "password", "value": "valid_password"},
-                {"action": "click", "field": "submit"}
-            ],
-            "expectedResults": {"type": "redirect", "url": "/dashboard"},
-            "edgeCases": ["Invalid username", "Invalid password"]
-        }
+def page_file_path(model):
+    return f"pages/{model.slug}.page.ts"
+
+
+def spec_file_path(model):
+    return f"tests/{model.slug}.spec.ts"
+
+
+def render_page_object(model):
+    safe_url = model.url.replace("*/", "*\\/")  # keep the doc comment closed
+    lines = [
+        "import type { Locator, Page } from '@playwright/test';",
+        "",
+        f"/** Page object for {safe_url} (generated). */",
+        f"export class {model.class_name} {{",
+        f"{INDENT}static readonly url = {js(model.url)};",
+        f"{INDENT}readonly page: Page;",
     ]
-    sample_pom = """
-class LoginPage {
-  constructor(page) {
-    this.page = page;
-  }
-  async navigate(url) { await this.page.goto(url); }
-  async fillUsername(value) { await this.page.locator('#username').fill(value); }
-  async fillPassword(value) { await this.page.locator('#password').fill(value); }
-  async clickSubmit() { await this.page.locator('#submit').click(); }
-}
-    """
-    test_code = generate_test_code(
-        sample_test_cases, sample_pom, "https://example.com/login")
-    print(test_code)
-    generate_outputs(sample_test_cases, "outputs/test")
+    lines += [f"{INDENT}readonly {key}: Locator;" for key in model.elements]
+    lines += ["", f"{INDENT}constructor(page: Page) {{", f"{INDENT * 2}this.page = page;"]
+    lines += [f"{INDENT * 2}this.{key} = {locator_code(el['locator'])};"
+              for key, el in model.elements.items()]
+    lines += [
+        f"{INDENT}}}",
+        "",
+        f"{INDENT}async goto(): Promise<void> {{",
+        f"{INDENT * 2}await this.page.goto({model.class_name}.url);",
+        f"{INDENT}}}",
+        "}",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def url_pattern(path):
+    """Regex source that matches an absolute URL with exactly this path."""
+    return r"^https?://[^/]+" + re.escape(path) + r"(?:[?#]|$)"
+
+
+def render_step(step, po="po"):
+    action = step["action"]
+    target = f"{po}.{step['element']}" if "element" in step else None
+    value = js(step.get("value", ""))
+    pattern = js(url_pattern(step.get("value", "/")))
+    code = {
+        "goto": f"await {po}.goto();",
+        "click": f"await {target}.click();",
+        "fill": f"await {target}.fill({value});",
+        "select": f"await {target}.selectOption({value});",
+        "check": f"await {target}.check();",
+        "expectVisible": f"await expect({target}).toBeVisible();",
+        "expectEnabled": f"await expect({target}).toBeEnabled();",
+        "expectText": f"await expect({target}).toContainText({value});",
+        "expectValue": f"await expect({target}).toHaveValue({value});",
+        "expectCount": f"await expect({target}).toHaveCount({int(step.get('count', 0))});",
+        "expectUrl": f"await expect(page).toHaveURL(new RegExp({pattern}));",
+        "expectTitle": f"await expect(page).toHaveTitle({value});",
+    }.get(action)
+    if action == "expectAttribute":
+        args = js(step["name"]) + (f", {value}" if "value" in step else "")
+        code = f"await expect({target}).toHaveAttribute({args});"
+    if code is None:
+        raise ValueError(f"Unknown step action: {action}")
+    return code
+
+
+def render_test(case, class_name):
+    lines = [f"{INDENT}test({js(case['title'])}, async ({{ page }}) => {{",
+             f"{INDENT * 2}const po = new {class_name}(page);"]
+    lines += [f"{INDENT * 2}{render_step(step)}" for step in case["steps"]]
+    lines.append(f"{INDENT}}});")
+    return lines
+
+
+def render_spec_file(model, cases):
+    """Return (source, ranges). ranges maps case id to its (first, last) line, 1-based."""
+    lines = [
+        "import { test, expect } from '@playwright/test';",
+        f"import {{ {model.class_name} }} from '../pages/{model.slug}.page';",
+        "",
+        f"test.describe({js(model.class_name)}, () => {{",
+    ]
+    ranges = {}
+    for i, case in enumerate(cases):
+        if i:
+            lines.append("")
+        first = len(lines) + 1
+        lines += render_test(case, model.class_name)
+        ranges[case["id"]] = (first, len(lines))
+    lines += ["});", ""]
+    return "\n".join(lines), ranges

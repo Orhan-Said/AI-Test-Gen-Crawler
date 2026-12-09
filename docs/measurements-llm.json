@@ -1,0 +1,202 @@
+{
+  "note": "Model is a LOCAL FAKE (devtools/fake_services.py), not a real model. Model timings are not real model latency. Token figures are estimates: prompt characters / 4.",
+  "mode": "llm",
+  "crawl_config": "defaults: max depth 2, max pages 20, delay 0.5 s, robots.txt on",
+  "push_target": "local bare git repository, not GitHub",
+  "runs": [
+    {
+      "run": 1,
+      "timings": {
+        "crawl": 4.4465,
+        "analyze": 0.0732,
+        "generate": 0.0005,
+        "compile": 0.8262,
+        "qa": 0.0175,
+        "recheck": 0.7395,
+        "write": 0.002,
+        "push": 0.3518,
+        "total": 6.4573
+      },
+      "pages_crawled": 4,
+      "pages_with_accepted_tests": 4,
+      "tests_generated": 17,
+      "accepted": 15,
+      "rejected": 2,
+      "compile_pass": 16,
+      "compile_fail": 1,
+      "accepted_files_compile": "pass",
+      "llm_calls": 8,
+      "run_passed": 15,
+      "run_failed": 0,
+      "run_seconds": 4.053
+    },
+    {
+      "run": 2,
+      "timings": {
+        "crawl": 3.2629,
+        "analyze": 0.0171,
+        "generate": 0.0003,
+        "compile": 0.8085,
+        "qa": 0.0166,
+        "recheck": 0.7959,
+        "write": 0.0016,
+        "push": 0.3451,
+        "total": 5.2481
+      },
+      "pages_crawled": 4,
+      "pages_with_accepted_tests": 4,
+      "tests_generated": 17,
+      "accepted": 15,
+      "rejected": 2,
+      "compile_pass": 16,
+      "compile_fail": 1,
+      "accepted_files_compile": "pass",
+      "llm_calls": 8,
+      "run_passed": 15,
+      "run_failed": 0,
+      "run_seconds": 1.903
+    },
+    {
+      "run": 3,
+      "timings": {
+        "crawl": 3.2331,
+        "analyze": 0.0234,
+        "generate": 0.0003,
+        "compile": 0.7454,
+        "qa": 0.02,
+        "recheck": 0.7119,
+        "write": 0.0016,
+        "push": 0.3864,
+        "total": 5.1223
+      },
+      "pages_crawled": 4,
+      "pages_with_accepted_tests": 4,
+      "tests_generated": 17,
+      "accepted": 15,
+      "rejected": 2,
+      "compile_pass": 16,
+      "compile_fail": 1,
+      "accepted_files_compile": "pass",
+      "llm_calls": 8,
+      "run_passed": 15,
+      "run_failed": 0,
+      "run_seconds": 1.855
+    },
+    {
+      "run": 4,
+      "timings": {
+        "crawl": 3.2479,
+        "analyze": 0.017,
+        "generate": 0.0003,
+        "compile": 0.8153,
+        "qa": 0.0207,
+        "recheck": 0.8637,
+        "write": 0.0024,
+        "push": 0.3885,
+        "total": 5.3559
+      },
+      "pages_crawled": 4,
+      "pages_with_accepted_tests": 4,
+      "tests_generated": 17,
+      "accepted": 15,
+      "rejected": 2,
+      "compile_pass": 16,
+      "compile_fail": 1,
+      "accepted_files_compile": "pass",
+      "llm_calls": 8,
+      "run_passed": 15,
+      "run_failed": 0,
+      "run_seconds": 2.009
+    },
+    {
+      "run": 5,
+      "timings": {
+        "crawl": 3.287,
+        "analyze": 0.0183,
+        "generate": 0.0003,
+        "compile": 0.7039,
+        "qa": 0.0146,
+        "recheck": 0.9907,
+        "write": 0.0019,
+        "push": 0.347,
+        "total": 5.3637
+      },
+      "pages_crawled": 4,
+      "pages_with_accepted_tests": 4,
+      "tests_generated": 17,
+      "accepted": 15,
+      "rejected": 2,
+      "compile_pass": 16,
+      "compile_fail": 1,
+      "accepted_files_compile": "pass",
+      "llm_calls": 8,
+      "run_passed": 15,
+      "run_failed": 0,
+      "run_seconds": 2.038
+    }
+  ],
+  "stages": {
+    "crawl": {
+      "median": 3.2629,
+      "min": 3.2331,
+      "max": 4.4465
+    },
+    "analyze": {
+      "median": 0.0183,
+      "min": 0.017,
+      "max": 0.0732
+    },
+    "generate": {
+      "median": 0.0003,
+      "min": 0.0003,
+      "max": 0.0005
+    },
+    "compile": {
+      "median": 0.8085,
+      "min": 0.7039,
+      "max": 0.8262
+    },
+    "qa": {
+      "median": 0.0175,
+      "min": 0.0146,
+      "max": 0.0207
+    },
+    "recheck": {
+      "median": 0.7959,
+      "min": 0.7119,
+      "max": 0.9907
+    },
+    "write": {
+      "median": 0.0019,
+      "min": 0.0016,
+      "max": 0.0024
+    },
+    "push": {
+      "median": 0.3518,
+      "min": 0.3451,
+      "max": 0.3885
+    },
+    "total": {
+      "median": 5.3559,
+      "min": 5.1223,
+      "max": 6.4573
+    }
+  },
+  "prompt_chars_per_request": {
+    "generate_test_cases": {
+      "median": 2649.0,
+      "min": 1769,
+      "max": 2793
+    },
+    "review_tests": {
+      "median": 4164.0,
+      "min": 2038,
+      "max": 4685
+    }
+  },
+  "estimated_prompt_tokens_per_page": {
+    "generate_test_cases": 616,
+    "review_tests": 941
+  },
+  "pages_per_run": 4
+}

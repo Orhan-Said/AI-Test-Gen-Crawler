@@ -1,59 +1,47 @@
+"""Page store in a Supabase (PostgREST) table named pages.
 
-from dotenv import load_dotenv
-from supabase import create_client
+Create the table with sql/supabase_schema.sql first.
+"""
 import os
-load_dotenv()
+from datetime import datetime, timezone
+
+from supabase import create_client
 
 
 class SupabaseClient:
-    def __init__(self):
-        supabase_url = os.getenv("SUPABASE_URL")
-        supabase_key = os.getenv("SUPABASE_KEY")
-        # Validate environment variables
-        if not all([supabase_url, supabase_key]):
-            raise ValueError(
-                "Supabase configuration is incomplete. Check SUPABASE_URL and SUPABASE_KEY.")
+    """Stores one row per URL. Saving a URL again updates its row."""
+
+    def __init__(self, url=None, key=None):
+        supabase_url = url or os.getenv("SUPABASE_URL")
+        supabase_key = key or os.getenv("SUPABASE_KEY")
+        if not supabase_url or not supabase_key:
+            raise ValueError("Supabase needs SUPABASE_URL and SUPABASE_KEY.")
         self.supabase = create_client(supabase_url, supabase_key)
 
-    def isCrawled(self, url):
-        try:
-            result = self.supabase.table(
-                'pages').select().eq('url', url).execute()
-            return len(result) > 0
-        except Exception as e:
-            print(f"Error checking if {url} is crawled: {e}")
+    def _pages(self):
+        return self.supabase.table("pages")
 
-    def insert_page_to_db(self, url, html, title, origin):
-        try:
-            print(f"Storing {url} in Supabase")
-            self.supabase.table('pages').insert({
-                'url': url,
-                'html': html,
-                'title': title,
-                'origin_id': origin
-            }).execute()
-            print("added to supabase")
-        except Exception as e:
-            print(f"Error storing {url} in Supabase: {e}")
-            return None
+    def is_crawled(self, url):
+        """True when the URL already has a row. Errors are raised, not hidden."""
+        result = self._pages().select("url").eq("url", url).limit(1).execute()
+        return len(result.data) > 0
 
-    def get_page_from_db(self, url):
-        try:
-            print(f"Retrieving {url} from Supabase")
-            result = self.supabase.table(
-                'pages').select().eq('url', url).execute()
-            return result.data[0]
-        except Exception as e:
-            print(f"Error retrieving {url} from Supabase: {e}")
-            return None
+    def save_page(self, url, html, title, run_id):
+        self._pages().upsert({
+            "url": url,
+            "html": html,
+            "title": title,
+            "origin_id": run_id,
+            "crawled_at": datetime.now(timezone.utc).isoformat(),
+        }, on_conflict="url").execute()
 
-    def get_page_urls_by_origin(self, origin_id):
-        try:
-            print(f"Retrieving pages from origin {origin_id} from Supabase")
-            result = self.supabase.table(
-                'pages').select().eq('origin_id', origin_id).execute()
-            return result
-        except Exception as e:
-            print(
-                f"Error retrieving pages from origin {origin_id} from Supabase: {e}")
-            return None
+    def get_page(self, url):
+        result = self._pages().select("*").eq("url", url).limit(1).execute()
+        return result.data[0] if result.data else None
+
+    def list_pages(self, run_id):
+        result = self._pages().select("*").eq("origin_id", run_id).order("crawled_at").execute()
+        return list(result.data)
+
+    def close(self):
+        """Nothing to close; present so both stores share one interface."""

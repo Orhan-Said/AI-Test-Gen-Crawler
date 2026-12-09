@@ -1,0 +1,10 @@
+{
+  "name": "generated-tests-typecheck",
+  "private": true,
+  "description": "TypeScript compiler and Playwright types used to compile-check generated tests.",
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "@types/node": "^24",
+    "typescript": "~5.9.3"
+  }
+}

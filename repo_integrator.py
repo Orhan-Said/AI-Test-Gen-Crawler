@@ -1,83 +1,61 @@
-from git import Repo, GitCommandError
+"""Push accepted tests to a new branch of a git repository.
+
+For an https REPO_URL, GITHUB_TOKEN is sent as an HTTP header through git's
+environment-based config (GIT_CONFIG_COUNT), so the token is not part of
+the clone URL, the command line, or git's error messages. A local path or
+file:// URL needs no token. No pull request is opened.
+"""
+import base64
 import os
 import shutil
-from dotenv import load_dotenv
+import tempfile
 import time
 
-load_dotenv()
+from git import Repo
 
 
-def integrate_with_repo(repo_url, files_to_add):
-    """
-    Integrate generated files into the GitHub repository.
+def _auth_env(repo_url):
+    token = os.getenv("GITHUB_TOKEN", "").strip()
+    if not repo_url.startswith("https://"):
+        return {}
+    if not token:
+        raise ValueError("GITHUB_TOKEN is required to push to an https repository")
+    basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+    return {
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "http.extraHeader",
+        "GIT_CONFIG_VALUE_0": f"Authorization: Basic {basic}",
+        "GIT_TERMINAL_PROMPT": "0",
+    }
+
+
+def integrate_with_repo(repo_url, files_to_add, message="Add generated Playwright tests"):
+    """Clone repo_url, write files_to_add on a new branch, commit and push it.
 
     Args:
-        repo_url (str): GitHub repository URL.
-        files_to_add (dict): Dictionary of file paths and their contents.
+        repo_url: https URL, file:// URL or local path of the target repository.
+        files_to_add: dict of relative path to file content.
 
-    Raises:
-        ValueError: If required parameters or environment variables are missing.
-        GitCommandError: If git operations fail.
-        OSError: If file operations fail.
+    Returns:
+        The name of the pushed branch.
     """
     if not repo_url or not files_to_add:
-        raise ValueError("Repository URL and files to add are required")
-
-    github_token = os.getenv("GITHUB_TOKEN")
-    if not github_token:
-        raise ValueError("GITHUB_TOKEN environment variable is not set")
-
-    repo_dir = f"/tmp/repo_{int(time.time())}"  # Unique temp directory
-
+        raise ValueError("A repository URL and at least one file are required")
+    env = {**os.environ, **_auth_env(repo_url)}
+    workdir = tempfile.mkdtemp(prefix="ai-test-gen-")
     try:
-        # Authenticate URL
-        auth_repo_url = repo_url.replace(
-            'https://', f'https://{github_token}@')
-
-        # Clone repository
-        try:
-            repo = Repo.clone_from(auth_repo_url, repo_dir)
-        except GitCommandError as e:
-            raise GitCommandError(f"Failed to clone repository: {e}")
-
-        # Create new branch
-        branch_name = f"auto-generated-tests-{int(time.time())}"
-        try:
-            new_branch = repo.create_head(branch_name)
-            new_branch.checkout()
-        except GitCommandError as e:
-            raise GitCommandError(f"Failed to create/checkout branch: {e}")
-
-        # Add files
-        for file_path, content in files_to_add.items():
-            try:
-                full_path = os.path.join(repo_dir, file_path)
-                os.makedirs(os.path.dirname(full_path), exist_ok=True)
-                with open(full_path, 'w') as f:
-                    f.write(content)
-                repo.index.add([file_path])
-            except OSError as e:
-                raise OSError(f"Failed to write file {file_path}: {e}")
-
-        # Commit and push
-        try:
-            repo.index.commit("Add auto-generated test cases and POMs")
-            origin = repo.remote(name='origin')
-            origin.push(refspec=f"{branch_name}:{branch_name}")
-            print(f"Successfully pushed changes to branch: {branch_name}")
-        except GitCommandError as e:
-            raise GitCommandError(f"Failed to commit/push changes: {e}")
-
-    except Exception as e:
-        print(f"Error during repository integration: {e}")
-        raise
-
+        repo = Repo.clone_from(repo_url, workdir, env=env)
+        branch = f"auto-generated-tests-{int(time.time())}"
+        repo.create_head(branch).checkout()
+        for rel_path, content in files_to_add.items():
+            full_path = os.path.join(workdir, rel_path)
+            os.makedirs(os.path.dirname(full_path), exist_ok=True)
+            with open(full_path, "w", encoding="utf-8") as handle:
+                handle.write(content)
+        repo.index.add(list(files_to_add))
+        repo.index.commit(message)
+        with repo.git.custom_environment(**_auth_env(repo_url)):
+            repo.remote("origin").push(refspec=f"{branch}:{branch}").raise_if_error()
+        return branch
     finally:
-        # Clean up temporary directory
-        try:
-            if os.path.exists(repo_dir):
-                shutil.rmtree(repo_dir)
-                print(f"Cleaned up temporary directory: {repo_dir}")
-        except OSError as e:
-            print(
-                f"Warning: Failed to clean up temporary directory {repo_dir}: {e}")
+        shutil.rmtree(workdir, ignore_errors=True)

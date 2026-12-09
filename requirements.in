@@ -1,0 +1,13 @@
+# Direct runtime dependencies. requirements.txt is compiled from this file:
+#   pip-compile --strip-extras --output-file requirements.txt requirements.in
+beautifulsoup4>=4.13
+crawl4ai>=0.9.6
+fastapi>=0.166
+gitpython>=3.2.1
+jsonschema>=4.26
+openai>=3.0
+playwright>=1.65
+pydantic>=2.14
+python-dotenv>=1.2
+supabase>=2.34
+uvicorn>=0.56
