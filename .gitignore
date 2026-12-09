@@ -63,3 +63,13 @@ test_gen_crawler
 outputs
 .cache
 
+
+# Local page store and type-check workspace
+data/
+tscheck/node_modules/
+tscheck/.work/
+.pytest_cache/
+
+# Playwright output
+test-results/
+playwright-report/
